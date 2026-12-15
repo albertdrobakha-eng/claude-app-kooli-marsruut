@@ -42,9 +42,17 @@
           return l.mode === "WALK" || r.modes.indexOf(l.mode) > -1 || (l.mode === "TROLLEYBUS" && r.modes.indexOf("BUS") > -1);
         });
       }).sort(function (a, b) { return b.startTime - a.startTime; }).slice(0, 3);
-      cache[r.id] = { its: ok, target: target, at: Date.now() };
+      var first = ok[0] && ok[0].legs.filter(function (l) { return l.mode !== "WALK"; })[0];
+      var sid = first && first.from.stop && first.from.stop.gtfsId;
+      var entry = { its: ok, target: target, at: Date.now(), board: null };
+      cache[r.id] = entry; state.last = state.last || {};
+      if (!sid) { state.last[r.id] = entry; save(); return; }
+      return API.departures(sid).then(function (b) { entry.board = { name: first.from.name, list: b }; })
+        .catch(function () {}).then(function () { state.last[r.id] = entry; save(); });
     }).catch(function (e) {
-      cache[r.id] = { error: e.message || "Päring ebaõnnestus", target: target };
+      var l = state.last && state.last[r.id];
+      cache[r.id] = l ? Object.assign({}, l, { target: new Date(l.target), error: "Ühendus puudub. Näitan viimaseid andmeid kell " + hm(l.at) + "." })
+                      : { error: e.message || "Päring ebaõnnestus", target: target };
     });
   }
 
@@ -63,6 +71,19 @@
     return h;
   }
 
+  function boardHtml(b) {
+    if (!b || !b.list.length) return "";
+    var h = '<p class="meta board">Järgmised väljumised: ' + esc(b.name) + "</p>";
+    b.list.forEach(function (s) {
+      var t = (s.serviceDay + s.realtimeDeparture) * 1000, late = Math.round((s.realtimeDeparture - s.scheduledDeparture) / 60);
+      if (t < Date.now()) return;
+      h += '<div class="dep"><span class="time">' + hm(t) + '</span><div class="grow"><span class="chip ' + chipCls(s.trip.route.mode) + '">' +
+        esc(s.trip.route.shortName) + "</span> " + esc(s.headsign) + '</div><span class="' + (late > 0 ? "late" : "") + '">' +
+        (s.realtime ? (late > 0 ? "+" + late + " min" : "õigel ajal") : "plaan") + "</span></div>";
+    });
+    return h;
+  }
+
   function home() {
     title.textContent = "Õigeks ajaks kooli";
     var h = "<h2>Minu marsruudid</h2>";
@@ -76,12 +97,13 @@
         '<div class="route-body"><p class="meta">' + esc(r.from.name) + " → " + esc(r.to.name) + "<br>Pead kohal olema " + r.arrive +
         " (" + r.days.map(function (d) { return DAYS[d]; }).join(" ") + "), teavitus " + r.lead + " min enne lahkumist</p>";
       if (!c || c.loading) h += '<p class="state">Laen väljumisi…</p>';
-      else if (c.error) h += '<p class="state bad">Andmeid ei saanud: ' + esc(c.error) + '</p>';
+      else if (c.error && !c.its) h += '<p class="state bad">Andmeid ei saanud: ' + esc(c.error) + '</p>';
       else {
-        h += '<p class="meta">Sihtaeg: ' + hm(+c.target) + (c.target.toDateString() === new Date().toDateString() ? " täna" : " " + pad(c.target.getDate()) + "." + pad(c.target.getMonth() + 1)) + "</p>";
-        h += c.its.length ? c.its.map(itinHtml).join("") : '<p class="state">Sobivaid ühendusi ei leitud. Proovi lisada teine transpordiliik.</p>';
+        h += (c.error ? '<p class="state bad">' + esc(c.error) + "</p>" : "") + '<p class="meta">Sihtaeg: ' + hm(+c.target) + (c.target.toDateString() === new Date().toDateString() ? " täna" : " " + pad(c.target.getDate()) + "." + pad(c.target.getMonth() + 1)) + "</p>";
+        h += c.its.length ? c.its.map(itinHtml).join("") : '<p class="state">Sobivaid ühendusi ei leitud. Proovi lisada teine transpordiliik.</p>'; h += boardHtml(c.board);
       }
       h += '<div class="btns"><button class="btn ghost" data-ref="' + r.id + '">Värskenda</button>' +
+        '<button class="btn ghost" data-edit="' + r.id + '">Muuda</button><button class="btn ghost" data-rev="' + r.id + '">Tagasisuund</button>' +
         '<button class="btn danger" data-del="' + r.id + '">Kustuta</button></div></div></section>';
     });
     view.innerHTML = h;
@@ -123,22 +145,28 @@
     };
   }
 
-  function addForm() {
-    title.textContent = "Lisa marsruut";
-    var picked = {};
+  function chk(b) { return b ? " checked" : ""; }
+  function addForm(editId) {
+    var ex = state.routes.find(function (x) { return x.id === editId; });
+    title.textContent = ex ? "Muuda marsruuti" : "Lisa marsruut";
+    var picked = ex ? { from: ex.from, to: ex.to } : {};
     var days = [1, 2, 3, 4, 5, 6, 0].map(function (d) {
-      return '<input type="checkbox" id="d' + d + '" value="' + d + '"' + (d >= 1 && d <= 5 ? " checked" : "") + '><label for="d' + d + '">' + DAYS[d] + "</label>";
+      return '<input type="checkbox" id="d' + d + '" value="' + d + '"' + chk(ex ? ex.days.indexOf(d) > -1 : d >= 1 && d <= 5) + '><label for="d' + d + '">' + DAYS[d] + "</label>";
     }).join("");
     view.innerHTML = '<form id="f" novalidate>' + stopPicker("from", "Lähtekoht") + stopPicker("to", "Sihtkoht") +
       '<fieldset><legend>Transport</legend><div class="seg">' +
-      '<input type="checkbox" id="mB" value="BUS" checked><label for="mB">Buss</label>' +
-      '<input type="checkbox" id="mT" value="TRAM" checked><label for="mT">Tramm</label></div><p class="err" data-e="modes"></p></fieldset>' +
-      '<div class="row"><div class="field"><label for="arrive">Pead kohal olema</label><input type="time" id="arrive" value="08:30"></div>' +
+      '<input type="checkbox" id="mB" value="BUS"' + chk(!ex || ex.modes.indexOf("BUS") > -1) + '><label for="mB">Buss</label>' +
+      '<input type="checkbox" id="mT" value="TRAM"' + chk(!ex || ex.modes.indexOf("TRAM") > -1) + '><label for="mT">Tramm</label></div><p class="err" data-e="modes"></p></fieldset>' +
+      '<div class="row"><div class="field"><label for="arrive">Pead kohal olema</label><input type="time" id="arrive" value="' + (ex ? ex.arrive : "08:30") + '"></div>' +
       '<div class="field"><label for="lead">Teavita</label><select id="lead"><option value="5">5 min enne</option><option value="10" selected>10 min enne</option><option value="15">15 min enne</option></select></div></div>' +
       '<fieldset><legend>Päevad</legend><div class="seg days">' + days + '</div></fieldset>' +
       '<div class="field"><label for="name">Nimi</label><input type="text" id="name" placeholder="nt Kooli"><p class="err" data-e="name"></p></div>' +
       '<div class="btns"><button class="btn" type="submit">Salvesta marsruut</button><button class="btn ghost" type="button" id="cancel">Tühista</button></div></form>';
     bindPicker("from", picked, true); bindPicker("to", picked, false);
+    if (ex) {
+      document.getElementById("from").value = ex.from.name; document.getElementById("to").value = ex.to.name;
+      document.getElementById("name").value = ex.name; document.getElementById("lead").value = ex.lead;
+    }
     document.getElementById("cancel").onclick = function () { location.hash = "#/"; };
     document.getElementById("f").onsubmit = function (e) {
       e.preventDefault();
@@ -152,10 +180,10 @@
       if (!v("name")) errs.name = "Anna marsruudile nimi.";
       document.querySelectorAll("[data-e]").forEach(function (p) { p.textContent = errs[p.dataset.e] || ""; });
       if (Object.keys(errs).length) return;
-      var id = Date.now();
-      state.routes.push({ id: id, name: v("name"), from: picked.from, to: picked.to, modes: modes, arrive: v("arrive") || "08:30",
-        days: ds, lead: +v("lead"), notify: true });
-      openId = id; save(); askPermission(); location.hash = "#/";
+      var data = { name: v("name"), from: picked.from, to: picked.to, modes: modes, arrive: v("arrive") || "08:30", days: ds, lead: +v("lead") };
+      if (ex) { Object.assign(ex, data); delete cache[ex.id]; if (state.last) delete state.last[ex.id]; openId = ex.id; }
+      else { data.id = Date.now(); data.notify = true; state.routes.push(data); openId = data.id; }
+      save(); askPermission(); location.hash = "#/";
     };
   }
   function askPermission() { if ("Notification" in window && Notification.permission === "default") Notification.requestPermission(); }
@@ -205,6 +233,12 @@
       r.notify = !r.notify; save(); if (r.notify) askPermission(); home();
     }
     if (t.dataset.ref) { var rr = state.routes.find(function (x) { return x.id === +t.dataset.ref; }); cache[rr.id] = { loading: true }; home(); refresh(rr).then(function () { if (isHome()) home(); }); }
+    if (t.dataset.edit) location.hash = "#/muuda/" + t.dataset.edit;
+    if (t.dataset.rev) {
+      var s = state.routes.find(function (x) { return x.id === +t.dataset.rev; }), n = JSON.parse(JSON.stringify(s));
+      n.id = Date.now(); n.from = s.to; n.to = s.from; n.name = s.name === "Kooli" ? "Koju" : s.name + " tagasi"; n.arrive = "16:00";
+      state.routes.push(n); save(); location.hash = "#/muuda/" + n.id;
+    }
     if (t.dataset.del && confirm("Kustutad selle marsruudi?")) {
       state.routes = state.routes.filter(function (x) { return x.id !== +t.dataset.del; }); save(); home();
     }
@@ -212,8 +246,8 @@
   bellBtn.onclick = function () { location.hash = "#/teavitused"; };
   addBtn.onclick = function () { location.hash = "#/lisa"; };
   function route() {
-    var h = location.hash; addBtn.style.display = h === "#/lisa" ? "none" : "";
-    if (h === "#/lisa") addForm(); else if (h === "#/teavitused") notes(); else home();
+    var h = location.hash; addBtn.style.display = h === "#/lisa" || h.indexOf("#/muuda/") === 0 ? "none" : "";
+    if (h === "#/lisa") addForm(); else if (h.indexOf("#/muuda/") === 0) addForm(+h.split("/")[2]); else if (h === "#/teavitused") notes(); else home();
     badge();
   }
   function background() {
@@ -222,5 +256,5 @@
   window.addEventListener("hashchange", route);
   route(); background();
   setInterval(background, 120000); setInterval(check, 30000);
-  setInterval(function () { if (isHome() && !document.activeElement.closest("form")) home(); }, 60000);
+  setInterval(function () { if (isHome() && !document.activeElement.closest("form")) home(); }, 20000);
 })();

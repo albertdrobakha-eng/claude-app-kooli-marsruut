@@ -61,3 +61,6 @@ select{width:100%;font:inherit;padding:10px;border:2px solid var(--line);border-
 .btn.small{padding:4px 10px;font-size:.85rem;margin-top:6px}
 .seg input[type=checkbox]:checked+label{border-color:var(--ink);background:var(--bus)}
 .days label{padding:8px 0}
+.late{color:var(--alert);font-weight:700}
+.btns{flex-wrap:wrap}
+.board{margin-top:12px;font-weight:600;color:var(--ink)}

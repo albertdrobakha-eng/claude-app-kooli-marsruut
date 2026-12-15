@@ -28,10 +28,15 @@ var API = (function () {
     var time = p(arrive.getHours()) + ":" + p(arrive.getMinutes());
     var q = "query($f:InputCoordinates!,$t:InputCoordinates!,$d:String,$tm:String){" +
       "plan(from:$f,to:$t,date:$d,time:$tm,arriveBy:true,numItineraries:6){itineraries{startTime endTime duration " +
-      "legs{mode startTime endTime realTime from{name} to{name} route{shortName}}}}}";
+      "legs{mode startTime endTime realTime from{name stop{gtfsId}} to{name} route{shortName}}}}}";
     return gql(q, { f: { lat: from.lat, lon: from.lon }, t: { lat: to.lat, lon: to.lon }, d: date, tm: time })
       .then(function (d) { return d.plan.itineraries; });
   }
 
-  return { searchStops: searchStops, plan: plan };
+  function departures(id) {
+    return gql("query($i:String!){stop(id:$i){stoptimesWithoutPatterns(numberOfDepartures:6){serviceDay scheduledDeparture realtimeDeparture realtime headsign trip{route{shortName mode}}}}}", { i: id })
+      .then(function (d) { return d.stop ? d.stop.stoptimesWithoutPatterns : []; });
+  }
+
+  return { searchStops: searchStops, plan: plan, departures: departures };
 })();
